@@ -1,0 +1,6 @@
+{
+  "name": "SecureExam",
+  "description": "End-to-end encrypted and digitally signed exam question paper delivery system with RSA-CRT, ElGamal signatures, AES-256, and an interactive attacker lab.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

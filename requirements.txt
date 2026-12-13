@@ -1,0 +1,1 @@
+# SecureExam uses Python 3 standard library modules only (no external pip packages required).

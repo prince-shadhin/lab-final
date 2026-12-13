@@ -51,15 +51,7 @@ export const AttackerScreen: React.FC<AttackerScreenProps> = ({
   });
   const [isTampering, setIsTampering] = useState(false);
 
-  const jobIdRef = useRef<string | null>(null);
-  const pollTimerRef = useRef<number | null>(null);
-
-  const stopPolling = () => {
-    if (pollTimerRef.current !== null) {
-      window.clearInterval(pollTimerRef.current);
-      pollTimerRef.current = null;
-    }
-  };
+  const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     if (papers.length > 0 && !papers.some((p) => p.id === selectedPaperId)) {
@@ -69,10 +61,7 @@ export const AttackerScreen: React.FC<AttackerScreenProps> = ({
 
   useEffect(() => {
     return () => {
-      stopPolling();
-      if (jobIdRef.current) {
-        fetch(`/api/python/attack/${jobIdRef.current}/stop`, { method: 'POST' }).catch(() => {});
-      }
+      abortRef.current?.abort();
     };
   }, []);
 
@@ -80,10 +69,9 @@ export const AttackerScreen: React.FC<AttackerScreenProps> = ({
 
   const handleTryToBreak = async () => {
     if (!targetPaper) return;
-    stopPolling();
-    if (jobIdRef.current) {
-      await fetch(`/api/python/attack/${jobIdRef.current}/stop`, { method: 'POST' }).catch(() => {});
-    }
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
 
     setAttack({
       running: true,
@@ -91,51 +79,78 @@ export const AttackerScreen: React.FC<AttackerScreenProps> = ({
       realKey: { status: 'running', elapsedSec: 0, iterations: 0 },
     });
 
-    const startRes = await fetch('/api/python/attack/start', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ paperId: targetPaper.id }),
-    });
-    const startData = await startRes.json();
-    if (!startRes.ok || !startData.jobId) {
-      setAttack({
-        running: false,
-        testKey: { status: 'idle' },
-        realKey: { status: 'idle', elapsedSec: 0, iterations: 0 },
+    try {
+      // 1. Instant 48-bit Test Key break & paper recovery in Python
+      const testRes = await fetch('/api/python/attack/break-test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ paper: targetPaper }),
+        signal: controller.signal,
       });
-      return;
-    }
+      const testData = await testRes.json();
+      if (controller.signal.aborted) return;
 
-    const jobId: string = startData.jobId;
-    jobIdRef.current = jobId;
-
-    const pollOnce = async () => {
-      try {
-        const res = await fetch(`/api/python/attack/${jobId}`);
-        if (!res.ok) return;
-        const data = await res.json();
-        setAttack({
-          running: Boolean(data.running),
-          testKey: data.testKey ?? { status: 'idle' },
-          realKey: data.realKey ?? { status: 'idle', elapsedSec: 0, iterations: 0 },
-        });
-        if (!data.running) {
-          stopPolling();
-        }
-      } catch {
-        // ignore transient poll error
+      if (testRes.ok && testData.testKey) {
+        setAttack((prev) => ({
+          ...prev,
+          testKey: testData.testKey,
+        }));
       }
-    };
 
-    await pollOnce();
-    pollTimerRef.current = window.setInterval(pollOnce, 250);
+      // 2. Bounded 2-second Python Pollard's rho slices up to 60s (Vercel serverless-safe)
+      let totalElapsedMs = 0;
+      let totalIterations = 0;
+      const targetMaxMs = 60000;
+
+      while (totalElapsedMs < targetMaxMs && !controller.signal.aborted) {
+        const remainingSec = Math.min(2.0, (targetMaxMs - totalElapsedMs) / 1000);
+        const probeRes = await fetch('/api/python/attack/probe-real', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            publicKey: targetPaper.receiverPublicKeySnapshot,
+            maxSeconds: remainingSec,
+          }),
+          signal: controller.signal,
+        });
+
+        if (!probeRes.ok || controller.signal.aborted) break;
+        const probe = await probeRes.json();
+        totalElapsedMs += Number(probe.elapsedMs ?? remainingSec * 1000);
+        totalIterations += Number(probe.iterations ?? 0);
+
+        setAttack((prev) => ({
+          ...prev,
+          realKey: {
+            status: 'running',
+            elapsedSec: Math.min(60, Number((totalElapsedMs / 1000).toFixed(1))),
+            iterations: totalIterations,
+          },
+        }));
+      }
+
+      setAttack((prev) => ({
+        ...prev,
+        running: false,
+        realKey: {
+          status: 'secure',
+          elapsedSec: Math.min(60, Math.round(totalElapsedMs / 1000)),
+          iterations: totalIterations,
+        },
+      }));
+    } catch {
+      if (!controller.signal.aborted) {
+        setAttack((prev) => ({
+          ...prev,
+          running: false,
+          realKey: { ...prev.realKey, status: 'secure' },
+        }));
+      }
+    }
   };
 
-  const handleStopBenchmark = async () => {
-    stopPolling();
-    if (jobIdRef.current) {
-      await fetch(`/api/python/attack/${jobIdRef.current}/stop`, { method: 'POST' }).catch(() => {});
-    }
+  const handleStopBenchmark = () => {
+    abortRef.current?.abort();
     setAttack((prev) => ({
       ...prev,
       running: false,
@@ -250,12 +265,7 @@ export const AttackerScreen: React.FC<AttackerScreenProps> = ({
                       <select
                         value={targetPaper.id}
                         onChange={(e) => {
-                          stopPolling();
-                          if (jobIdRef.current) {
-                            fetch(`/api/python/attack/${jobIdRef.current}/stop`, {
-                              method: 'POST',
-                            }).catch(() => {});
-                          }
+                          abortRef.current?.abort();
                           setSelectedPaperId(e.target.value);
                           setAttack({
                             running: false,

@@ -6,6 +6,8 @@ import os
 import secrets
 import sys
 import threading
+import urllib.error
+import urllib.request
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -33,15 +35,54 @@ from rsa_crt import (
 )
 
 ROOT_DIR = PYTHON_DIR.parent
-DATA_DIR = ROOT_DIR / "data"
+IS_VERCEL = bool(os.environ.get("VERCEL") or os.environ.get("VERCEL_ENV"))
+if IS_VERCEL or not os.access(ROOT_DIR, os.W_OK):
+    DATA_DIR = Path("/tmp/secureexam_data")
+else:
+    DATA_DIR = ROOT_DIR / "data"
+
 STORE_PATH = DATA_DIR / "store.json"
 STORE_LOCK = threading.Lock()
 JOBS_LOCK = threading.Lock()
 ATTACK_JOBS: Dict[str, Dict[str, Any]] = {}
 
+KV_URL = os.environ.get("KV_REST_API_URL") or os.environ.get("UPSTASH_REDIS_REST_URL")
+KV_TOKEN = os.environ.get("KV_REST_API_TOKEN") or os.environ.get("UPSTASH_REDIS_REST_TOKEN")
+KV_STORE_KEY = "secureexam:store:v1"
+
+
+def _kv_request(command_parts: list[str]) -> Optional[Any]:
+    if not KV_URL or not KV_TOKEN:
+        return None
+    req = urllib.request.Request(
+        KV_URL.rstrip("/"),
+        data=json.dumps(command_parts).encode("utf-8"),
+        headers={
+            "Authorization": f"Bearer {KV_TOKEN}",
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=5) as resp:
+        payload = json.loads(resp.read().decode("utf-8"))
+        return payload.get("result")
+
 
 def load_store() -> Dict[str, Any]:
     with STORE_LOCK:
+        if KV_URL and KV_TOKEN:
+            try:
+                raw = _kv_request(["GET", KV_STORE_KEY])
+                if raw:
+                    data = json.loads(raw)
+                    return {
+                        "users": data.get("users", []) if isinstance(data.get("users"), list) else [],
+                        "papers": data.get("papers", []) if isinstance(data.get("papers"), list) else [],
+                    }
+                return {"users": [], "papers": []}
+            except Exception:
+                pass
+
         DATA_DIR.mkdir(parents=True, exist_ok=True)
         if not STORE_PATH.exists():
             initial = {"users": [], "papers": []}
@@ -59,6 +100,13 @@ def load_store() -> Dict[str, Any]:
 
 def save_store(store: Dict[str, Any]) -> None:
     with STORE_LOCK:
+        if KV_URL and KV_TOKEN:
+            try:
+                _kv_request(["SET", KV_STORE_KEY, json.dumps(store)])
+                return
+            except Exception:
+                pass
+
         DATA_DIR.mkdir(parents=True, exist_ok=True)
         STORE_PATH.write_text(json.dumps(store, indent=2), encoding="utf-8")
 
@@ -110,55 +158,58 @@ def iso_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def break_test_key_for_paper(paper: Dict[str, Any]) -> Dict[str, Any]:
+    test_pub = paper["receiverTestPublicKeySnapshot"]
+    test_res = factor_modulus_pollard_rho(
+        test_pub["n"],
+        test_pub["e"],
+        max_seconds=8.0,
+    )
+    if not test_res.get("factored"):
+        return {"status": "running", "elapsedSec": round(test_res["elapsedMs"] / 1000.0, 2)}
+
+    recovered = recover_paper_from_broken_test_key(
+        test_res["d"],
+        test_pub["n"],
+        paper["encryptedAesKeyTestBlocks"],
+        paper["encryptedPaperHex"],
+        paper["ivHex"],
+    )
+    raw_bytes: bytes = recovered["plaintextBytes"]
+    file_name = paper.get("fileName", "")
+    mime_type = paper.get("mimeType", "")
+    is_text = mime_type.startswith("text/") or any(
+        file_name.lower().endswith(ext) for ext in (".txt", ".md", ".csv", ".json")
+    )
+    if is_text:
+        preview_text = raw_bytes.decode("utf-8", errors="replace")
+    else:
+        preview_text = f"[Recovered {len(raw_bytes)} binary bytes of {file_name}]"
+
+    return {
+        "status": "broken",
+        "elapsedSec": round(max(10, test_res["elapsedMs"]) / 1000.0, 2),
+        "p": test_res["p"],
+        "q": test_res["q"],
+        "d": test_res["d"],
+        "aesKeyHex": recovered["aesKeyHex"],
+        "recoveredText": preview_text,
+        "recoveredBytes": len(raw_bytes),
+    }
+
+
 def run_attack_job(job_id: str, paper: Dict[str, Any]) -> None:
     with JOBS_LOCK:
         job = ATTACK_JOBS[job_id]
         stop_event: threading.Event = job["stopEvent"]
 
-    # 1. Factor 48-bit Test Key in Python
-    test_pub = paper["receiverTestPublicKeySnapshot"]
-    test_res = factor_modulus_pollard_rho(
-        test_pub["n"],
-        test_pub["e"],
-        max_seconds=15.0,
-        stop_event=stop_event,
-    )
-
+    test_outcome = break_test_key_for_paper(paper)
     if stop_event.is_set():
         return
 
-    if test_res.get("factored"):
-        recovered = recover_paper_from_broken_test_key(
-            test_res["d"],
-            test_pub["n"],
-            paper["encryptedAesKeyTestBlocks"],
-            paper["encryptedPaperHex"],
-            paper["ivHex"],
-        )
-        raw_bytes: bytes = recovered["plaintextBytes"]
-        file_name = paper.get("fileName", "")
-        mime_type = paper.get("mimeType", "")
-        is_text = mime_type.startswith("text/") or any(
-            file_name.lower().endswith(ext) for ext in (".txt", ".md", ".csv", ".json")
-        )
-        if is_text:
-            preview_text = raw_bytes.decode("utf-8", errors="replace")
-        else:
-            preview_text = f"[Recovered {len(raw_bytes)} binary bytes of {file_name}]"
+    with JOBS_LOCK:
+        job["testKey"] = test_outcome
 
-        with JOBS_LOCK:
-            job["testKey"] = {
-                "status": "broken",
-                "elapsedSec": round(max(10, test_res["elapsedMs"]) / 1000.0, 2),
-                "p": test_res["p"],
-                "q": test_res["q"],
-                "d": test_res["d"],
-                "aesKeyHex": recovered["aesKeyHex"],
-                "recoveredText": preview_text,
-                "recoveredBytes": len(raw_bytes),
-            }
-
-    # 2. Attempt 2048-bit Real Key factorization in Python (up to 60 seconds)
     real_pub = paper["receiverPublicKeySnapshot"]
 
     def on_progress(iterations: int, elapsed: float) -> None:
@@ -213,7 +264,15 @@ class SecureExamHandler(BaseHTTPRequestHandler):
         query = parse_qs(parsed.query)
 
         if path == "/api/health":
-            self._send_json(200, {"ok": True, "engine": "python-3.11"})
+            self._send_json(
+                200,
+                {
+                    "ok": True,
+                    "engine": "python-3.11",
+                    "runtime": "vercel" if IS_VERCEL else "local",
+                    "storage": "kv" if (KV_URL and KV_TOKEN) else str(STORE_PATH),
+                },
+            )
             return
 
         if path == "/api/users":
@@ -247,29 +306,6 @@ class SecureExamHandler(BaseHTTPRequestHandler):
                     "realKey": job["realKey"],
                 }
             self._send_json(200, snapshot)
-            return
-
-        if path == "/api/python/sources":
-            filenames = [
-                "miller_rabin.py",
-                "rsa_crt.py",
-                "elgamal.py",
-                "aes_ctr.py",
-                "attacker.py",
-                "server.py",
-                "demo_cli.py",
-            ]
-            files = []
-            for name in filenames:
-                file_path = PYTHON_DIR / name
-                if file_path.exists():
-                    files.append(
-                        {
-                            "name": f"python/{name}",
-                            "content": file_path.read_text(encoding="utf-8"),
-                        }
-                    )
-            self._send_json(200, {"files": files})
             return
 
         self._send_json(404, {"error": "Not found"})
@@ -526,6 +562,34 @@ class SecureExamHandler(BaseHTTPRequestHandler):
                         "reason": str(exc),
                     },
                 )
+            return
+
+        if path == "/api/python/attack/break-test":
+            paper = body.get("paper")
+            if not paper and body.get("paperId"):
+                store = load_store()
+                paper = next((p for p in store["papers"] if p["id"] == body["paperId"]), None)
+            if not paper:
+                self._send_json(404, {"error": "Target paper not found."})
+                return
+            result = break_test_key_for_paper(paper)
+            self._send_json(200, {"testKey": result})
+            return
+
+        if path == "/api/python/attack/probe-real":
+            pub = body.get("publicKey")
+            if not pub and body.get("paperId"):
+                store = load_store()
+                paper = next((p for p in store["papers"] if p["id"] == body["paperId"]), None)
+                if paper:
+                    pub = paper["receiverPublicKeySnapshot"]
+            if not pub:
+                self._send_json(404, {"error": "Target public key not found."})
+                return
+            max_sec = float(body.get("maxSeconds", 2.0))
+            max_sec = max(0.2, min(max_sec, 5.0))
+            probe = factor_modulus_pollard_rho(pub["n"], pub["e"], max_seconds=max_sec)
+            self._send_json(200, probe)
             return
 
         if path == "/api/python/attack/start":

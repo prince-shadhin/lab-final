@@ -9,9 +9,8 @@ import { RegisterScreen } from './components/RegisterScreen';
 import { TeacherUploadScreen } from './components/TeacherUploadScreen';
 import { ControllerInboxScreen } from './components/ControllerInboxScreen';
 import { AttackerScreen } from './components/AttackerScreen';
-import { PythonCodeScreen } from './components/PythonCodeScreen';
 
-type ScreenTab = 'register' | 'upload' | 'inbox' | 'attacker' | 'python';
+type ScreenTab = 'register' | 'upload' | 'inbox' | 'attacker';
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<ScreenTab>('register');
@@ -76,7 +75,6 @@ export default function App() {
     { id: 'upload', label: 'Teacher Upload' },
     { id: 'inbox', label: 'Controller Inbox' },
     { id: 'attacker', label: 'Attacker Lab' },
-    { id: 'python', label: 'Python Code' },
   ];
 
   return (
@@ -184,8 +182,6 @@ export default function App() {
                 onNavigate={setActiveTab}
               />
             )}
-
-            {activeTab === 'python' && <PythonCodeScreen />}
           </>
         )}
       </main>

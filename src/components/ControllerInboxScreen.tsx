@@ -10,7 +10,7 @@ interface ControllerInboxScreenProps {
   vault: Record<string, LocalKeyVaultEntry>;
   onSwitchUser: (user: ServerUser) => void;
   onPaperTampered: (updated: EncryptedPaperRecord) => void;
-  onNavigate: (tab: 'register' | 'upload' | 'inbox' | 'attacker' | 'python') => void;
+  onNavigate: (tab: 'register' | 'upload' | 'inbox' | 'attacker') => void;
 }
 
 interface VerificationOutcome {

@@ -9,7 +9,7 @@ interface TeacherUploadScreenProps {
   vault: Record<string, LocalKeyVaultEntry>;
   onSwitchUser: (user: ServerUser) => void;
   onPaperUploaded: (paper: EncryptedPaperRecord) => void;
-  onNavigate: (tab: 'register' | 'upload' | 'inbox' | 'attacker' | 'python') => void;
+  onNavigate: (tab: 'register' | 'upload' | 'inbox' | 'attacker') => void;
 }
 
 const SAMPLE_PAPER_CONTENT = `CONFIDENTIAL UNIVERSITY EXAMINATION PAPER

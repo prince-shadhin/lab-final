@@ -10,7 +10,7 @@ interface RegisterScreenProps {
   vault: Record<string, LocalKeyVaultEntry>;
   onUserAuthenticated: (user: ServerUser) => void;
   onRefreshUsers: () => Promise<void>;
-  onNavigate: (tab: 'register' | 'upload' | 'inbox' | 'attacker' | 'python') => void;
+  onNavigate: (tab: 'register' | 'upload' | 'inbox' | 'attacker') => void;
 }
 
 const ROLE_LABELS: Record<Role, string> = {

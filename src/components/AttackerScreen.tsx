@@ -9,7 +9,7 @@ interface AttackerScreenProps {
   activeUser: ServerUser | null;
   onSwitchUser: (user: ServerUser) => void;
   onPaperTampered: (updated: EncryptedPaperRecord) => void;
-  onNavigate: (tab: 'register' | 'upload' | 'inbox' | 'attacker' | 'python') => void;
+  onNavigate: (tab: 'register' | 'upload' | 'inbox' | 'attacker') => void;
 }
 
 interface AttackState {

@@ -7,3 +7,6 @@ before that run this command
 pip install pycryptodome
 
 then pest the code
+
+or enter the python folder then command code .
+to open in vs code
